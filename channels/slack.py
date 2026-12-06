@@ -55,6 +55,7 @@ async def choose_reaction(context: dict) -> str:
 
 
 channel = channels.slack(
+    name="Persistent Agent",
     icon="assets/icon.png",
     trigger_mode="thread",
     reactions=choose_reaction,
