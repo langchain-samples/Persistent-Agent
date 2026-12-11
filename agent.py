@@ -13,6 +13,7 @@ from managed_deepagents import ManagedServerRuntime, define_deep_agent
 from dreaming import DREAMING
 from heartbeat import HEARTBEAT
 from middleware.per_user_schedules import PerUserSchedulesMiddleware
+from models import chat_model
 from slack_conversation import install
 from tools.connect import connect_apps
 from tools.schedules import cancel_schedule, list_schedules, schedule
@@ -28,7 +29,7 @@ async def agent(runtime: ManagedServerRuntime):
         # mda reads the name and the subagents' name/async without running this file.
         name="persistent-agent",
         # Direct Opus by default; AGENT_MODEL can select OpenAI or the LLM Gateway.
-        model=os.environ.get("AGENT_MODEL") or "anthropic:claude-opus-5-5",
+        model=chat_model(os.environ.get("AGENT_MODEL") or "anthropic:claude-opus-5-5"),
         instructions=INSTRUCTIONS,
         # Every person gets these, created on their DM, as them.
         middleware=[PerUserSchedulesMiddleware(schedules=[HEARTBEAT, DREAMING])],
