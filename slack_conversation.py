@@ -1,6 +1,6 @@
 """Slack DMs as one continuous conversation, plus browser and connect links in Slack.
 
-Three jobs, all on private hooks pinned to managed-deepagents 0.10.5 (see `install`):
+Three jobs, all on private hooks pinned to managed-deepagents 0.11.1 (see `install`):
 
 - Routing: every message and thread reply in a DM shares one agent thread, while
   answers still post where the person wrote.
