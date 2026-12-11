@@ -467,8 +467,7 @@ when your team wants centrally managed model credentials and policies.
    ```
 
 This explicitly opts into gateway routing. You can use another model available in your
-gateway by changing the provider/model portion of the value. `langsmith:anthropic/...`
-models use the gateway's Anthropic API, so Anthropic prompt caching still applies. To switch back, set a direct `anthropic:` or `openai:` model plus its provider key as shown
+gateway by changing the provider/model portion of the value. To switch back, set a direct `anthropic:` or `openai:` model plus its provider key as shown
 above, and redeploy.
 
 See [gateway setup](https://docs.langchain.com/langsmith/llm-gateway-admin-setup),
