@@ -34,14 +34,15 @@ becomes a buffered note that dreaming files into memory.
 person's DM and makes sure they have exactly one hourly heartbeat and one nightly dreaming
 schedule, owned by them. It creates them just in time because they must run as that person,
 whose identity is only available on their own request. Each schedule is created with a key, so
-existing schedules are left as they are, including paused ones. It deletes the schedules these
-replaced: the old same-thread heartbeat and schedules from before keys. `heartbeat.py` and
-`dreaming.py` hold each schedule's prompt and timing; `agent.py` lists them.
+existing schedules keep their paused state; a DM updates their cron and timezone. It deletes the
+schedules these replaced: the old same-thread heartbeat and schedules from before keys.
+`heartbeat.py` and `dreaming.py` hold each schedule's prompt and timing; `agent.py` lists them.
 
-The heartbeat posts a new DM message each hour. After 7 days without a DM from its person, it
-deletes itself, and their next DM creates it again. It follows the goals skill: it advances
-active goals within existing approvals, rarely offers relevant help, and otherwise replies
-`[quiet]`, which is never posted. No goal gets its own polling schedule.
+The heartbeat posts a new DM message each working hour: 09:00 to 17:00, Monday to Friday, in
+`HEARTBEAT_TIMEZONE` (default America/Los_Angeles). After more than 3 working days without a DM
+from its person, it pauses itself, and their next DM resumes it. It follows the goals skill: it
+advances active goals within existing approvals, rarely offers relevant help, and otherwise
+replies `[quiet]`, which is never posted. No goal gets its own polling schedule.
 
 Dreaming runs at 02:00 America/Los_Angeles in a fresh thread and always stays quiet. It merges
 the buffer into `/memories/user/AGENTS.md` and topic files, deduplicates, resolves clear

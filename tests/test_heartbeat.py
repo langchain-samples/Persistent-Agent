@@ -1,6 +1,8 @@
 """Exercise automatic personal background schedules and delivery."""
 
 import asyncio
+import importlib
+import os
 import unittest
 from datetime import date
 from types import SimpleNamespace
@@ -9,9 +11,13 @@ from unittest.mock import AsyncMock, patch
 from langchain_core.runnables import RunnableLambda
 from managed_deepagents import ScheduleNotFoundError
 
+import heartbeat
 from dreaming import DREAM_PROMPT, DREAMING
 from heartbeat import HEARTBEAT, HEARTBEAT_PROMPT, RETIRED
-from middleware.per_user_schedules import PerUserSchedulesMiddleware
+from middleware.per_user_schedules import (
+    PerUserSchedulesMiddleware,
+    working_days_between,
+)
 
 ensure_personal_schedules = PerUserSchedulesMiddleware(
     schedules=[HEARTBEAT, DREAMING], retired=RETIRED
@@ -112,10 +118,10 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
                 for key, cron, timezone, prompt, metadata in [
                     (
                         "heartbeat-v2",
-                        "0 * * * *",
-                        "UTC",
+                        "0 9-17 * * 1-5",
+                        "America/Los_Angeles",
                         HEARTBEAT_PROMPT,
-                        {"last_dm": "2026-12-11"},
+                        {"last_dm": "2026-12-11", "idle": False},
                     ),
                     (
                         "dreaming",
@@ -172,37 +178,60 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(alice.schedules.items), 2)
         self.assertEqual(len(bob.schedules.items), 2)
 
-    def heartbeat(self, last_dm):
-        return {"id": "heartbeat-v2", "key": "heartbeat-v2", "metadata": last_dm}
+    def heartbeat(self, metadata, **fields):
+        return {
+            "id": "heartbeat-v2",
+            "key": "heartbeat-v2",
+            "cron": HEARTBEAT.cron,
+            "timezone": HEARTBEAT.timezone,
+            "paused": False,
+            "metadata": metadata,
+            **fields,
+        }
 
-    async def test_a_dm_records_its_date_on_the_heartbeat(self):
-        value = runtime(
-            DM, schedules=Schedules([self.heartbeat({"last_dm": "2026-12-01"})])
-        )
+    async def dm(self, heartbeat):
+        value = runtime(DM, schedules=Schedules([heartbeat]))
         await self.run_hook(value)
-        self.assertEqual(
-            value.schedules.items["heartbeat-v2"]["metadata"], {"last_dm": "2026-12-11"}
-        )
-        self.assertEqual(value.schedules.items["dreaming"]["metadata"], {})
+        return value.schedules.items["heartbeat-v2"]
 
-    async def test_a_heartbeat_stops_after_7_days_without_a_dm(self):
-        for last_dm, stops in [
-            ("2026-12-04", True),
-            ("2026-12-05", False),
+    async def test_a_dm_records_its_date_and_resumes_only_an_idle_pause(self):
+        today = {"last_dm": "2026-12-11", "idle": False}
+        idle = self.heartbeat({"last_dm": "2026-12-01", "idle": True}, paused=True)
+        self.assertEqual(await self.dm(idle), self.heartbeat(today))
+        chosen = self.heartbeat({"last_dm": "2026-12-01", "idle": False}, paused=True)
+        self.assertEqual(await self.dm(chosen), self.heartbeat(today, paused=True))
+
+    async def test_a_dm_moves_the_heartbeat_to_the_current_hours(self):
+        old = self.heartbeat(
+            {"last_dm": "2026-12-11"}, cron="0 * * * *", timezone="UTC"
+        )
+        updated = await self.dm(old)
+        self.assertEqual(
+            (updated["cron"], updated["timezone"]),
+            ("0 9-17 * * 1-5", "America/Los_Angeles"),
+        )
+
+    async def test_a_heartbeat_pauses_after_more_than_3_working_days_without_a_dm(self):
+        # TODAY is Friday 2026-12-11.
+        for last_dm, pauses in [
+            ("2026-12-04", True),  # Friday: Monday to Thursday passed
+            ("2026-12-07", False),  # Monday: Tuesday to Thursday passed
             (None, False),
         ]:
             with self.subTest(last_dm=last_dm):
-                metadata = {"last_dm": last_dm} if last_dm else {}
+                metadata = {"last_dm": last_dm, "idle": False} if last_dm else {}
                 value = runtime(DM, schedules=Schedules([self.heartbeat(metadata)]))
                 result = await self.run_hook(value, scheduled=True, key="heartbeat-v2")
-                self.assertEqual("heartbeat-v2" not in value.schedules.items, stops)
-                if stops:
+                stored = value.schedules.items["heartbeat-v2"]
+                self.assertEqual(stored["paused"], pauses)
+                if pauses:
+                    self.assertTrue(stored["metadata"]["idle"])
                     self.assertEqual(result["jump_to"], "end")
                     self.assertEqual(result["messages"][0].text, "[quiet]")
                 else:
                     self.assertIsNone(result)
 
-    async def test_other_scheduled_runs_never_stop(self):
+    async def test_other_scheduled_runs_never_pause(self):
         old = {
             "id": "dreaming",
             "key": "dreaming",
@@ -210,4 +239,22 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
         }
         value = runtime(DM, schedules=Schedules([old]))
         self.assertIsNone(await self.run_hook(value, scheduled=True, key="dreaming"))
-        self.assertIn("dreaming", value.schedules.items)
+        self.assertNotIn("paused", value.schedules.items["dreaming"])
+
+    def test_working_days_between(self):
+        friday = date(2026, 12, 11)
+        for start, days in [
+            (friday, 0),
+            (date(2026, 12, 10), 0),
+            (date(2026, 12, 4), 4),
+        ]:
+            self.assertEqual(working_days_between(start, friday), days)
+
+    def test_heartbeat_timezone_from_the_environment(self):
+        with patch.dict(os.environ, {"HEARTBEAT_TIMEZONE": "Europe/London"}):
+            self.assertEqual(
+                importlib.reload(heartbeat).HEARTBEAT.timezone, "Europe/London"
+            )
+        self.assertEqual(
+            importlib.reload(heartbeat).HEARTBEAT.timezone, "America/Los_Angeles"
+        )
