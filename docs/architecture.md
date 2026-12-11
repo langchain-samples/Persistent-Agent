@@ -34,11 +34,11 @@ becomes a buffered note that dreaming files into memory.
 person's DM and makes sure they have exactly one hourly heartbeat and one nightly dreaming
 schedule, owned by them. It creates them just in time because they must run as that person,
 whose identity is only available on their own request. Each schedule is created with a key, so
-existing schedules keep their paused state; a DM updates their cron and timezone. It deletes the
-schedules these replaced: the old same-thread heartbeat and schedules from before keys.
-`heartbeat.py` and `dreaming.py` hold each schedule's prompt and timing; `agent.py` lists them.
+existing schedules keep their paused state, but get the current cron and timezone. It deletes
+schedules from before keys, which duplicated the keyed ones. `heartbeat.py` and `dreaming.py`
+hold each schedule's prompt and timing; `agent.py` lists them.
 
-The heartbeat posts a new DM message each working hour: 09:00 to 17:00, Monday to Friday, in
+The heartbeat continues the person's DM each working hour: 09:00 to 17:00, Monday to Friday, in
 `HEARTBEAT_TIMEZONE` (default America/Los_Angeles). After more than 3 working days without a DM
 from its person, it pauses itself, and their next DM resumes it. It follows the goals skill: it
 advances active goals within existing approvals, rarely offers relevant help, and otherwise
@@ -66,8 +66,8 @@ added through code review.
   set `REACTION_MODEL` to change it), 👀 if unsure. It runs alongside the reply, so it never
   slows it down. Change the prompt in `channels/slack.py`, or pass `reactions=False` to
   turn them off.
-- **DMs:** each top-level DM message starts a conversation, and replies in its thread continue
-  it. Earlier conversations reach the agent through memory.
+- **Continuous DMs:** messages and thread replies in a DM share one conversation. Answers post at
+  the top level unless the person replies in a thread.
 - **Links:** MDA shows browser handoff and connect-app links only in Studio, so
   `slack_conversation.py` delivers them in Slack, only to the person they belong to. The model
   writes `{browser_link}` where the link goes and never sees the link itself.
@@ -90,7 +90,7 @@ with the conversation so far.
 | [`instructions.md`](../instructions.md) | The system prompt. Start here to change how it behaves. |
 | [`heartbeat.py`](../heartbeat.py), [`dreaming.py`](../dreaming.py) | Each person's hourly heartbeat and nightly dreaming. |
 | [`middleware/per_user_schedules.py`](../middleware/per_user_schedules.py) | Gives each person their own schedules on their DM. |
-| [`slack_conversation.py`](../slack_conversation.py) | Browser and connect-app links in Slack. |
+| [`slack_conversation.py`](../slack_conversation.py) | Continuous DMs and browser and connect-app links in Slack. |
 | [`skills/`](../skills/) | Onboarding, goals, dreaming and the three playbooks. |
 | [`tools/`](../tools/) | Scheduling, schedule ownership and the Tool Gateway. |
 | [`channels/slack.py`](../channels/slack.py) | The Slack bot, its emoji reactions and its icon (`channels/assets/icon.png`, 512×512). |

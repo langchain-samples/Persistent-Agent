@@ -14,7 +14,7 @@ from langgraph.config import get_config
 from managed_deepagents import ManagedRuntime, ScheduleNotFoundError
 from typing_extensions import override
 
-from slack_conversation import is_trusted_schedule_delivery_run
+from slack_conversation import continuous_dm, is_trusted_schedule_delivery_run
 from tools import owner as ownership
 
 USER = {"type": "user"}
@@ -33,8 +33,7 @@ class PersonalSchedule:
         cron: Standard 5-field cron expression.
         timezone: IANA timezone the cron runs in.
         prompt: What each run is asked to do.
-        new_thread: Start a new thread each run instead of continuing the one it was
-            created in.
+        new_thread: Start a new thread each run instead of continuing the DM.
         idle_working_days: Pause the schedule after more than this many full working
             days (Monday to Friday, in its timezone) without a DM from its person.
             Their next DM resumes it.
@@ -54,14 +53,15 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
     Before the model runs on a person's one-on-one Slack DM, this middleware makes
     sure they have exactly one of each schedule: it creates any that are missing,
     owned by that person so each run has their memory and apps. Existing schedules
-    keep their paused state, but get the current cron and timezone. It deletes the person's schedules
-    under a `retired` key, and those from before keys whose `metadata["kind"]` is a
-    current or retired key. Channels, group DMs, scheduled runs and runs without a
-    person are skipped.
+    keep their paused state, but get the current cron and timezone. It deletes the
+    person's schedules from before keys, whose `metadata["kind"]` is a current key.
+    Channels, group DMs, scheduled runs and runs without a person are skipped.
 
     A schedule with `idle_working_days` stores the date of the person's latest DM.
     When it fires after more than that many working days without one, it pauses
-    itself and ends quietly. Their next DM resumes it; a pause they chose stays.
+    itself and ends quietly. Their next DM resumes it; a pause they chose stays. A
+    schedule without a date, from before this, gets the current timing and starts
+    counting from its next run.
 
     Schedules are created just in time because they must run as their person, whose
     identity is only available on that person's own request.
@@ -86,14 +86,11 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
         ```
     """
 
-    def __init__(
-        self, *, schedules: Sequence[PersonalSchedule], retired: Sequence[str] = ()
-    ) -> None:
+    def __init__(self, *, schedules: Sequence[PersonalSchedule]) -> None:
         """Initialize the per-user schedules middleware.
 
         Args:
             schedules: The schedules every person gets. Keys must be unique.
-            retired: Keys of schedules these replace, to delete.
 
         Raises:
             ValueError: If `schedules` is empty or two share a key.
@@ -107,8 +104,7 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
             msg = f"Schedule keys must be unique, got: {keys}"
             raise ValueError(msg)
         self.schedules = tuple(schedules)
-        self.retired = frozenset(retired)
-        self._kinds = self.retired | set(keys)
+        self._keys = frozenset(keys)
         self._idle = {s.key: s for s in schedules if s.idle_working_days is not None}
 
     @hook_config(can_jump_to=["end"])
@@ -133,12 +129,12 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
         metadata = config.get("metadata") or {}
         if is_trusted_schedule_delivery_run(configurable, metadata):
             return await self._pause_if_idle(runtime, metadata)
-        if ownership.private(runtime) and configurable.get("thread_id"):
+        if _persons_dm(runtime, configurable):
             await self._set_up(runtime)
         return None
 
     async def _set_up(self, runtime: ManagedRuntime) -> None:
-        """Create or update schedules, record this DM and delete replaced ones."""
+        """Create or update schedules, record this DM and delete duplicates."""
         for schedule in self.schedules:
             idle = schedule.idle_working_days is not None
             today = _today(schedule.timezone).isoformat()
@@ -152,12 +148,7 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
                 key=schedule.key,
                 if_exists="do_nothing",
             )
-            patch: dict[str, Any] = {}
-            if (item.get("cron"), item.get("timezone")) != (
-                schedule.cron,
-                schedule.timezone,
-            ):
-                patch |= {"cron": schedule.cron, "timezone": schedule.timezone}
+            patch = _timing_patch(schedule, item)
             stored = item.get("metadata") or {}
             if idle and (stored.get(LAST_DM) != today or stored.get(IDLE)):
                 patch["metadata"] = {**stored, LAST_DM: today, IDLE: False}
@@ -166,7 +157,8 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
             if patch:
                 await _update(runtime, item["id"], patch)
         for schedule in await _list(runtime):
-            if self._replaced(schedule):
+            kind = (schedule.get("metadata") or {}).get("kind")
+            if schedule.get("key") is None and kind in self._keys:
                 await _delete(runtime, schedule["id"])
 
     async def _pause_if_idle(
@@ -177,23 +169,38 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
         if (schedule := self._idle.get(key)) is None:
             return None
         item = next((s for s in await _list(runtime) if s.get("key") == key), None)
-        stored = (item.get("metadata") or {}) if item else {}
+        if item is None:
+            return None
+        stored = item.get("metadata") or {}
+        today = _today(schedule.timezone)
         last = stored.get(LAST_DM)
         if not isinstance(last, str):
+            # From before dates were kept: start counting now.
+            patch = _timing_patch(schedule, item)
+            patch["metadata"] = {**stored, LAST_DM: today.isoformat(), IDLE: False}
+            await _update(runtime, item["id"], patch)
             return None
-        since = working_days_between(
-            date.fromisoformat(last), _today(schedule.timezone)
-        )
+        since = working_days_between(date.fromisoformat(last), today)
         if since <= schedule.idle_working_days:
             return None
         patch = {"paused": True, "metadata": {**stored, IDLE: True}}
         await _update(runtime, item["id"], patch)
         return {"jump_to": "end", "messages": [AIMessage("[quiet]")]}
 
-    def _replaced(self, schedule: dict) -> bool:
-        if schedule.get("key") is not None:
-            return schedule["key"] in self.retired
-        return (schedule.get("metadata") or {}).get("kind") in self._kinds
+
+def _persons_dm(runtime: ManagedRuntime, configurable: Mapping[str, Any]) -> bool:
+    """Whether this run is the person talking in their own continuous DM."""
+    if not ownership.private(runtime) or not configurable.get("thread_id"):
+        return False
+    origin = ownership.current_run_thread(runtime, configurable).origin
+    return continuous_dm(origin) is not None
+
+
+def _timing_patch(schedule: PersonalSchedule, item: Mapping[str, Any]) -> dict:
+    """The update that gives `item` the schedule's current cron and timezone."""
+    if (item.get("cron"), item.get("timezone")) == (schedule.cron, schedule.timezone):
+        return {}
+    return {"cron": schedule.cron, "timezone": schedule.timezone}
 
 
 def _is_person(runtime: ManagedRuntime) -> bool:
