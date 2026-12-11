@@ -38,9 +38,10 @@ existing schedules are left as they are, including paused ones. It deletes the s
 replaced: the old same-thread heartbeat and schedules from before keys. `heartbeat.py` and
 `dreaming.py` hold each schedule's prompt and timing; `agent.py` lists them.
 
-The heartbeat posts a new DM message each hour. It follows the goals skill: it advances active goals
-within existing approvals, rarely offers relevant help, and otherwise replies `[quiet]`, which
-is never posted. No goal gets its own polling schedule.
+The heartbeat posts a new DM message each hour. After 7 days without a DM from its person, it
+deletes itself, and their next DM creates it again. It follows the goals skill: it advances
+active goals within existing approvals, rarely offers relevant help, and otherwise replies
+`[quiet]`, which is never posted. No goal gets its own polling schedule.
 
 Dreaming runs at 02:00 America/Los_Angeles in a fresh thread and always stays quiet. It merges
 the buffer into `/memories/user/AGENTS.md` and topic files, deduplicates, resolves clear
