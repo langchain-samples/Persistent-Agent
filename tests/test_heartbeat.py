@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -32,6 +33,13 @@ class Schedules:
         end = offset + limit
         return {"items": items, "next_offset": end if end < len(self.items) else None}
 
+    async def update(self, id, patch, *, owner):
+        assert owner == {"type": "user"}
+        if id not in self.items:
+            raise ScheduleNotFoundError
+        self.items[id] = {**self.items[id], **patch}
+        return self.items[id]
+
     async def delete(self, id, *, owner):
         assert owner == {"type": "user"}
         await asyncio.sleep(0)
@@ -57,15 +65,20 @@ DM = {
 }
 
 
+TODAY = date(2026, 12, 11)
+
+
 class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.route = patch(
-            "tools.owner.current_run_thread", side_effect=lambda r, _: r.thread
-        )
-        self.route.start()
-        self.addCleanup(self.route.stop)
+        for target, kwargs in [
+            ("tools.owner.current_run_thread", {"side_effect": lambda r, _: r.thread}),
+            ("middleware.per_user_schedules._today", {"return_value": TODAY}),
+        ]:
+            patcher = patch(target, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    async def run_hook(self, value, *, scheduled=False):
+    async def run_hook(self, value, *, scheduled=False, key=None):
         async def invoke(state):
             return await ensure_personal_schedules.abefore_agent(state, value)
 
@@ -76,7 +89,7 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
                     "thread_id": "alice-dm-thread",
                     "langgraph_auth_user": {"mda_scheduled_run": scheduled},
                 },
-                "metadata": {"mda_managed": scheduled},
+                "metadata": {"mda_managed": scheduled, "mda_schedule_key": key},
             },
         )
 
@@ -94,10 +107,23 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
                     "timezone": timezone,
                     "new_thread": True,
                     "prompt": prompt,
+                    "metadata": metadata,
                 }
-                for key, cron, timezone, prompt in [
-                    ("heartbeat-v2", "0 * * * *", "UTC", HEARTBEAT_PROMPT),
-                    ("dreaming", "0 2 * * *", "America/Los_Angeles", DREAM_PROMPT),
+                for key, cron, timezone, prompt, metadata in [
+                    (
+                        "heartbeat-v2",
+                        "0 * * * *",
+                        "UTC",
+                        HEARTBEAT_PROMPT,
+                        {"last_dm": "2026-12-11"},
+                    ),
+                    (
+                        "dreaming",
+                        "0 2 * * *",
+                        "America/Los_Angeles",
+                        DREAM_PROMPT,
+                        {},
+                    ),
                 ]
             },
         )
@@ -145,3 +171,43 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(self.run_hook(alice), self.run_hook(bob))
         self.assertEqual(len(alice.schedules.items), 2)
         self.assertEqual(len(bob.schedules.items), 2)
+
+    def heartbeat(self, last_dm):
+        return {"id": "heartbeat-v2", "key": "heartbeat-v2", "metadata": last_dm}
+
+    async def test_a_dm_records_its_date_on_the_heartbeat(self):
+        value = runtime(
+            DM, schedules=Schedules([self.heartbeat({"last_dm": "2026-12-01"})])
+        )
+        await self.run_hook(value)
+        self.assertEqual(
+            value.schedules.items["heartbeat-v2"]["metadata"], {"last_dm": "2026-12-11"}
+        )
+        self.assertEqual(value.schedules.items["dreaming"]["metadata"], {})
+
+    async def test_a_heartbeat_stops_after_7_days_without_a_dm(self):
+        for last_dm, stops in [
+            ("2026-12-04", True),
+            ("2026-12-05", False),
+            (None, False),
+        ]:
+            with self.subTest(last_dm=last_dm):
+                metadata = {"last_dm": last_dm} if last_dm else {}
+                value = runtime(DM, schedules=Schedules([self.heartbeat(metadata)]))
+                result = await self.run_hook(value, scheduled=True, key="heartbeat-v2")
+                self.assertEqual("heartbeat-v2" not in value.schedules.items, stops)
+                if stops:
+                    self.assertEqual(result["jump_to"], "end")
+                    self.assertEqual(result["messages"][0].text, "[quiet]")
+                else:
+                    self.assertIsNone(result)
+
+    async def test_other_scheduled_runs_never_stop(self):
+        old = {
+            "id": "dreaming",
+            "key": "dreaming",
+            "metadata": {"last_dm": "2026-01-01"},
+        }
+        value = runtime(DM, schedules=Schedules([old]))
+        self.assertIsNone(await self.run_hook(value, scheduled=True, key="dreaming"))
+        self.assertIn("dreaming", value.schedules.items)
