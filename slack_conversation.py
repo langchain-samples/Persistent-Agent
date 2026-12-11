@@ -1,6 +1,6 @@
 """Browser and connect links in Slack.
 
-Two jobs, both on private hooks pinned to managed-deepagents 0.11.0 (see `install`):
+Two jobs, both on private hooks pinned to managed-deepagents 0.11.1 (see `install`):
 
 - Browser links: in a one-to-one DM, the link goes in the reply where the model
   wrote `{browser_link}`; from anywhere else it goes to the asker's DM. The model

@@ -70,7 +70,7 @@ added through code review.
   `slack_conversation.py` delivers them in Slack, only to the person they belong to. The model
   writes `{browser_link}` where the link goes and never sees the link itself.
 
-This relies on private delivery hooks in `managed-deepagents==0.11.0`. Check them when upgrading
+This relies on private delivery hooks in `managed-deepagents==0.11.1`. Check them when upgrading
 the SDK; `tests/test_slack_conversation.py` fails if they change.
 
 ## Background work
