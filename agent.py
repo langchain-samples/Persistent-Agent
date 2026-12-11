@@ -11,7 +11,7 @@ from pathlib import Path
 from managed_deepagents import ManagedServerRuntime, define_deep_agent
 
 from dreaming import DREAMING
-from heartbeat import HEARTBEAT
+from heartbeat import HEARTBEAT, RETIRED
 from middleware.per_user_schedules import PerUserSchedulesMiddleware
 from models import chat_model
 from slack_conversation import install
@@ -32,7 +32,9 @@ async def agent(runtime: ManagedServerRuntime):
         model=chat_model(os.environ.get("AGENT_MODEL") or "anthropic:claude-opus-5-5"),
         instructions=INSTRUCTIONS,
         # Every person gets these, created on their DM, as them.
-        middleware=[PerUserSchedulesMiddleware(schedules=[HEARTBEAT, DREAMING])],
+        middleware=[
+            PerUserSchedulesMiddleware(schedules=[HEARTBEAT, DREAMING], retired=RETIRED)
+        ],
         tools=[
             schedule,
             list_schedules,

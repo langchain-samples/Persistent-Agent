@@ -8,10 +8,10 @@ from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langgraph.config import get_config
-from managed_deepagents import ManagedRuntime
+from managed_deepagents import ManagedRuntime, ScheduleNotFoundError
 from typing_extensions import override
 
-from slack_conversation import continuous_dm, is_trusted_schedule_delivery_run
+from slack_conversation import is_trusted_schedule_delivery_run
 from tools import owner as ownership
 
 USER = {"type": "user"}
@@ -26,7 +26,8 @@ class PersonalSchedule:
         cron: Standard 5-field cron expression.
         timezone: IANA timezone the cron runs in.
         prompt: What each run is asked to do.
-        new_thread: Start a new thread each run instead of continuing the DM.
+        new_thread: Start a new thread each run instead of continuing the one it was
+            created in.
     """
 
     key: str
@@ -42,8 +43,10 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
     Before the model runs on a person's one-on-one Slack DM, this middleware makes
     sure they have exactly one of each schedule: it creates any that are missing,
     owned by that person so each run has their memory and apps. Existing schedules
-    are left as they are, including paused ones. Channels, group DMs, scheduled runs
-    and runs without a person are skipped.
+    are left as they are, including paused ones. It deletes the person's schedules
+    under a `retired` key, and those from before keys whose `metadata["kind"]` is a
+    current or retired key. Channels, group DMs, scheduled runs and runs without a
+    person are skipped.
 
     Schedules are created just in time because they must run as their person, whose
     identity is only available on that person's own request.
@@ -68,11 +71,14 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
         ```
     """
 
-    def __init__(self, *, schedules: Sequence[PersonalSchedule]) -> None:
+    def __init__(
+        self, *, schedules: Sequence[PersonalSchedule], retired: Sequence[str] = ()
+    ) -> None:
         """Initialize the per-user schedules middleware.
 
         Args:
             schedules: The schedules every person gets. Keys must be unique.
+            retired: Keys of schedules these replace, to delete.
 
         Raises:
             ValueError: If `schedules` is empty or two share a key.
@@ -86,12 +92,14 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
             msg = f"Schedule keys must be unique, got: {keys}"
             raise ValueError(msg)
         self.schedules = tuple(schedules)
+        self.retired = frozenset(retired)
+        self._kinds = self.retired | set(keys)
 
     @override
     async def abefore_agent(
         self, state: AgentState, runtime: ManagedRuntime
     ) -> dict[str, Any] | None:
-        """Create this person's missing schedules.
+        """Create this person's missing schedules and delete replaced ones.
 
         Args:
             state: The current agent state. Unused.
@@ -112,7 +120,18 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
                 key=schedule.key,
                 if_exists="do_nothing",
             )
+        for schedule in await _list(runtime):
+            if self._replaced(schedule):
+                try:
+                    await runtime.schedules.delete(schedule["id"], owner=USER)
+                except ScheduleNotFoundError:
+                    pass  # a concurrent DM deleted it
         return None
+
+    def _replaced(self, schedule: dict) -> bool:
+        if schedule.get("key") is not None:
+            return schedule["key"] in self.retired
+        return (schedule.get("metadata") or {}).get("kind") in self._kinds
 
 
 def _persons_dm(runtime: ManagedRuntime) -> bool:
@@ -124,7 +143,14 @@ def _persons_dm(runtime: ManagedRuntime) -> bool:
     configurable = config.get("configurable") or {}
     if is_trusted_schedule_delivery_run(configurable, config.get("metadata")):
         return False  # a scheduled run, not the person
-    if not configurable.get("thread_id"):
-        return False
-    origin = ownership.current_run_thread(runtime, configurable).origin
-    return continuous_dm(origin) is not None
+    return bool(configurable.get("thread_id"))
+
+
+async def _list(runtime: ManagedRuntime) -> list[dict]:
+    """This person's schedules, every page."""
+    items, offset = [], 0
+    while offset is not None:
+        page = await runtime.schedules.list(owner=USER, limit=100, offset=offset)
+        items += page["items"]
+        offset = page["next_offset"]
+    return items
