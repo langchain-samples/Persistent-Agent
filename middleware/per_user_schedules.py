@@ -157,35 +157,70 @@ class PerUserSchedulesMiddleware(AgentMiddleware):
             if patch:
                 await _update(runtime, item["id"], patch)
         for schedule in await _list(runtime):
-            kind = (schedule.get("metadata") or {}).get("kind")
-            if schedule.get("key") is None and kind in self._keys:
+            if schedule.get("key") is None and _kind(schedule) in self._keys:
                 await _delete(runtime, schedule["id"])
 
     async def _pause_if_idle(
         self, runtime: ManagedRuntime, metadata: Mapping[str, Any]
     ) -> dict[str, Any] | None:
-        """Pause the firing schedule and end its run if its person stopped DMing."""
+        """Pause the firing schedule and end its run if its person stopped DMing.
+
+        A schedule from before keys is matched by `metadata["kind"]`. Of a person's
+        copies of one schedule, the keyed one, else the oldest, is kept and the
+        others are deleted. A run of a copy from before keys then ends quietly,
+        since it may be a deleted one.
+        """
         key = metadata.get("mda_schedule_key")
+        from_before_keys = key is None
+        if from_before_keys:
+            key = metadata.get("kind")
         if (schedule := self._idle.get(key)) is None:
             return None
-        item = next((s for s in await _list(runtime) if s.get("key") == key), None)
-        if item is None:
+        items = await _list(runtime)
+        keyed = [s for s in items if s.get("key") == key]
+        older = sorted(
+            (s for s in items if s.get("key") is None and _kind(s) == key),
+            key=lambda s: s["id"],
+        )
+        copies = keyed + older
+        if not copies:
             return None
-        stored = item.get("metadata") or {}
-        today = _today(schedule.timezone)
-        last = stored.get(LAST_DM)
-        if not isinstance(last, str):
-            # From before dates were kept: start counting now.
-            patch = _timing_patch(schedule, item)
-            patch["metadata"] = {**stored, LAST_DM: today.isoformat(), IDLE: False}
-            await _update(runtime, item["id"], patch)
-            return None
-        since = working_days_between(date.fromisoformat(last), today)
-        if since <= schedule.idle_working_days:
-            return None
-        patch = {"paused": True, "metadata": {**stored, IDLE: True}}
+        item, duplicates = copies[0], copies[1:]
+        for duplicate in duplicates:
+            await _delete(runtime, duplicate["id"])
+        if await _pause_or_count(runtime, schedule, item) or (
+            from_before_keys and duplicates
+        ):
+            return {"jump_to": "end", "messages": [AIMessage("[quiet]")]}
+        return None
+
+
+async def _pause_or_count(
+    runtime: ManagedRuntime, schedule: PersonalSchedule, item: Mapping[str, Any]
+) -> bool:
+    """Pause `item` if its person stopped DMing; return whether it paused.
+
+    An item without a date, from before dates were kept, gets the current timing
+    and starts counting today.
+    """
+    stored = item.get("metadata") or {}
+    today = _today(schedule.timezone)
+    last = stored.get(LAST_DM)
+    if not isinstance(last, str):
+        patch = _timing_patch(schedule, item)
+        patch["metadata"] = {**stored, LAST_DM: today.isoformat(), IDLE: False}
         await _update(runtime, item["id"], patch)
-        return {"jump_to": "end", "messages": [AIMessage("[quiet]")]}
+        return False
+    since = working_days_between(date.fromisoformat(last), today)
+    if since <= (schedule.idle_working_days or 0):
+        return False
+    patch = {"paused": True, "metadata": {**stored, IDLE: True}}
+    await _update(runtime, item["id"], patch)
+    return True
+
+
+def _kind(schedule: Mapping[str, Any]) -> object:
+    return (schedule.get("metadata") or {}).get("kind")
 
 
 def _persons_dm(runtime: ManagedRuntime, configurable: Mapping[str, Any]) -> bool:
