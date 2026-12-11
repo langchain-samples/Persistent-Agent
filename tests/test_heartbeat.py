@@ -13,15 +13,13 @@ from managed_deepagents import ScheduleNotFoundError
 
 import heartbeat
 from dreaming import DREAM_PROMPT, DREAMING
-from heartbeat import HEARTBEAT, HEARTBEAT_PROMPT, RETIRED
+from heartbeat import HEARTBEAT, HEARTBEAT_PROMPT
 from middleware.per_user_schedules import (
     PerUserSchedulesMiddleware,
     working_days_between,
 )
 
-ensure_personal_schedules = PerUserSchedulesMiddleware(
-    schedules=[HEARTBEAT, DREAMING], retired=RETIRED
-)
+ensure_personal_schedules = PerUserSchedulesMiddleware(schedules=[HEARTBEAT, DREAMING])
 
 
 class Schedules:
@@ -65,7 +63,7 @@ DM = {
     "name": "slack",
     "provider": "slack",
     "transport": "trigger_server",
-    "source_thread_key": "slack:v1:T123:A123:D123:1.0",
+    "source_thread_key": "slack:v1:T123:A123:D123:0",
     "raw_event": {"channel_type": "im"},
     "target": {"address": {"conversation_id": "D123", "thread_id": "1.0"}},
 }
@@ -111,13 +109,13 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
                     "owner": {"type": "user"},
                     "cron": cron,
                     "timezone": timezone,
-                    "new_thread": True,
+                    "new_thread": key != "heartbeat",
                     "prompt": prompt,
                     "metadata": metadata,
                 }
                 for key, cron, timezone, prompt, metadata in [
                     (
-                        "heartbeat-v2",
+                        "heartbeat",
                         "0 9-17 * * 1-5",
                         "America/Los_Angeles",
                         HEARTBEAT_PROMPT,
@@ -152,14 +150,21 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
         await self.run_hook(value)
         self.assertEqual(value.schedules.items, {})
 
-    async def test_scheduled_runs_cannot_create_schedules(self):
-        schedules = SimpleNamespace(create=AsyncMock())
-        await self.run_hook(runtime(DM, schedules=schedules), scheduled=True)
-        schedules.create.assert_not_awaited()
+    async def test_scheduled_or_noncanonical_dm_cannot_create_schedules(self):
+        for channel, scheduled in [
+            (DM, True),
+            ({**DM, "source_thread_key": "slack:v1:T123:A123:D123:1.0"}, True),
+            ({**DM, "source_thread_key": "slack:v1:T123:A123:D123:1.0"}, False),
+        ]:
+            with self.subTest(channel=channel, scheduled=scheduled):
+                schedules = SimpleNamespace(create=AsyncMock())
+                await self.run_hook(
+                    runtime(channel, schedules=schedules), scheduled=scheduled
+                )
+                schedules.create.assert_not_awaited()
 
-    async def test_replaced_schedules_are_deleted_and_others_kept(self):
+    async def test_duplicates_from_before_keys_are_deleted_and_others_kept(self):
         old = [
-            {"id": "keyed-heartbeat", "key": "heartbeat", "metadata": {}},
             {"id": "old-heartbeat", "key": None, "metadata": {"kind": "heartbeat"}},
             {"id": "old-dreaming", "key": None, "metadata": {"kind": "dreaming"}},
             {"id": "playbook", "key": None, "metadata": {"kind": "playbook"}},
@@ -169,7 +174,7 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*(self.run_hook(value) for _ in range(4)))
         self.assertEqual(
             set(value.schedules.items),
-            {"heartbeat-v2", "dreaming", "playbook", "reminder"},
+            {"heartbeat", "dreaming", "playbook", "reminder"},
         )
 
     async def test_each_person_gets_their_own_schedules(self):
@@ -180,8 +185,8 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
 
     def heartbeat(self, metadata, **fields):
         return {
-            "id": "heartbeat-v2",
-            "key": "heartbeat-v2",
+            "id": "heartbeat",
+            "key": "heartbeat",
             "cron": HEARTBEAT.cron,
             "timezone": HEARTBEAT.timezone,
             "paused": False,
@@ -192,7 +197,7 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
     async def dm(self, heartbeat):
         value = runtime(DM, schedules=Schedules([heartbeat]))
         await self.run_hook(value)
-        return value.schedules.items["heartbeat-v2"]
+        return value.schedules.items["heartbeat"]
 
     async def test_a_dm_records_its_date_and_resumes_only_an_idle_pause(self):
         today = {"last_dm": "2026-12-11", "idle": False}
@@ -216,13 +221,12 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
         for last_dm, pauses in [
             ("2026-12-04", True),  # Friday: Monday to Thursday passed
             ("2026-12-07", False),  # Monday: Tuesday to Thursday passed
-            (None, False),
         ]:
             with self.subTest(last_dm=last_dm):
-                metadata = {"last_dm": last_dm, "idle": False} if last_dm else {}
+                metadata = {"last_dm": last_dm, "idle": False}
                 value = runtime(DM, schedules=Schedules([self.heartbeat(metadata)]))
-                result = await self.run_hook(value, scheduled=True, key="heartbeat-v2")
-                stored = value.schedules.items["heartbeat-v2"]
+                result = await self.run_hook(value, scheduled=True, key="heartbeat")
+                stored = value.schedules.items["heartbeat"]
                 self.assertEqual(stored["paused"], pauses)
                 if pauses:
                     self.assertTrue(stored["metadata"]["idle"])
@@ -230,6 +234,16 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["messages"][0].text, "[quiet]")
                 else:
                     self.assertIsNone(result)
+
+    async def test_a_heartbeat_from_before_dates_starts_counting_on_its_next_run(self):
+        old = self.heartbeat({}, cron="0 * * * *", timezone="UTC")
+        value = runtime(DM, schedules=Schedules([old]))
+        result = await self.run_hook(value, scheduled=True, key="heartbeat")
+        self.assertIsNone(result)
+        self.assertEqual(
+            value.schedules.items["heartbeat"],
+            self.heartbeat({"last_dm": "2026-12-11", "idle": False}),
+        )
 
     async def test_other_scheduled_runs_never_pause(self):
         old = {

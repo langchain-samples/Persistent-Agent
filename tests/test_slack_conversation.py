@@ -1,5 +1,6 @@
-"""Exercise browser and connect links in final delivery through the pinned SDK."""
+"""Exercise continuous DM routing and final delivery through the pinned SDK."""
 
+import json
 import unittest
 from copy import deepcopy
 from types import SimpleNamespace
@@ -10,20 +11,92 @@ from managed_deepagents._channels import delivery
 from managed_deepagents._managed_thread import RunThread
 
 import slack_conversation
-from slack_conversation import UNSENT, dm, dm_link, install
+from slack_conversation import (
+    UNSENT,
+    ContinuousDirectMessages,
+    dm_link,
+    install,
+    route_event,
+)
 
 
 class ConversationTests(unittest.IsolatedAsyncioTestCase):
-    def binding(self, *, conversation="D123"):
+    def event(self, *, conversation="D123", workspace="T123", root=None, ts="2.0"):
+        return {
+            "type": "message",
+            "source_thread_key": f"slack:v1:{workspace}:A123:{conversation}:{root or ts}",
+            "address": {"conversation_id": conversation, "thread_id": root or ts},
+            "raw_event": {
+                "ts": ts,
+                "text": "yes",
+                **({"thread_ts": root} if root else {}),
+            },
+            "input": {"messages": [{"role": "user", "content": "old transcript"}]},
+            "sender": {"id": "U123"},
+        }
+
+    def binding(self, *, conversation="D123", canonical=True):
         return {
             "name": "slack",
             "provider": "slack",
             "transport": "trigger_server",
-            "source_thread_key": f"slack:v1:T123:A123:{conversation}:1.0",
+            "source_thread_key": f"slack:v1:T123:A123:{conversation}:{'0' if canonical else '1.0'}",
             "target": {
                 "address": {"conversation_id": conversation, "thread_id": "1.0"}
             },
         }
+
+    async def test_dm_turns_share_history_without_repeating_slack_transcripts(self):
+        delegate = SimpleNamespace(events=AsyncMock(return_value="accepted"))
+        channel = ContinuousDirectMessages(delegate)
+        seen = []
+        for event in [self.event(), self.event(root="2.0", ts="3.0")]:
+            original = deepcopy(event)
+            self.assertEqual(
+                await channel.events({"raw_body": json.dumps(event)}), "accepted"
+            )
+            routed = json.loads(delegate.events.call_args.args[0]["raw_body"])
+            seen.append(routed["source_thread_key"])
+            self.assertEqual(routed["raw_event"], original["raw_event"])
+            self.assertEqual(routed["sender"], original["sender"])
+            self.assertEqual(len(routed["input"]["messages"]), 1)
+            message = routed["input"]["messages"][0]
+            self.assertEqual(message["content"], "yes")
+            self.assertEqual(message["id"], f"slack:D123:{event['raw_event']['ts']}")
+            self.assertEqual(
+                message["additional_kwargs"]["slack_message"]["thread_ts"],
+                event["address"]["thread_id"],
+            )
+            self.assertEqual(event, original)
+        self.assertEqual(seen, ["slack:v1:T123:A123:D123:0"] * 2)
+
+    async def test_rooms_and_workspaces_stay_separate_and_malformed_events_pass_through(
+        self,
+    ):
+        keys = {
+            route_event(event)["source_thread_key"]
+            for event in [
+                self.event(),
+                self.event(conversation="D456"),
+                self.event(workspace="T456"),
+                {**self.event(), "source_thread_key": "slack:v1:T123:A456:D123:2.0"},
+            ]
+        }
+        self.assertEqual(len(keys), 4)
+        mismatch = self.event()
+        mismatch["address"]["conversation_id"] = "D456"
+        for event in [
+            self.event(conversation="C123"),
+            self.event(conversation="G123"),
+            mismatch,
+            {},
+            None,
+            {**self.event(), "raw_event": {}},
+        ]:
+            self.assertIs(route_event(event), event)
+        delegate = SimpleNamespace(events=AsyncMock())
+        await ContinuousDirectMessages(delegate).events({"raw_body": b"not json"})
+        self.assertEqual(delegate.events.call_args.args[0]["raw_body"], b"not json")
 
     async def deliver(
         self, *, text="Done", root=None, scheduled=False, binding=None, handoff=None
@@ -83,23 +156,40 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(binding, original)
         return post
 
-    def test_only_one_to_one_slack_dms_count_as_dms(self):
-        self.assertEqual(dm(self.binding()), "D123")
-        for binding in [
-            self.binding(conversation="C123"),
-            self.binding(conversation="G123"),
-            {**self.binding(), "provider": "teams"},
-            None,
-        ]:
-            self.assertIsNone(dm(binding))
+    async def test_human_answers_default_to_top_level_but_explicit_threads_stay_threaded(
+        self,
+    ):
+        post = await self.deliver()
+        self.assertEqual(
+            post.await_args.args[0]["target"]["address"], {"conversation_id": "D123"}
+        )
+        post = await self.deliver(root="1.0")
+        self.assertEqual(
+            post.await_args.args[0]["target"]["address"],
+            {
+                "conversation_id": "D123",
+                "thread_id": "1.0",
+            },
+        )
+        self.assertEqual(post.await_args.args[1], "Done")
 
-    async def test_answers_post_to_their_thread_and_quiet_stays_quiet(self):
-        for binding in [self.binding(), self.binding(conversation="C123")]:
-            post = await self.deliver(binding=binding, scheduled=True)
-            self.assertEqual(post.await_args.args[0], binding)
-            self.assertEqual(post.await_args.args[1], "Done")
+    async def test_heartbeat_posts_top_level_even_after_a_threaded_human_turn_and_quiet_stays_quiet(
+        self,
+    ):
+        post = await self.deliver(root="1.0", scheduled=True)
+        self.assertEqual(
+            post.await_args.args[0]["target"]["address"], {"conversation_id": "D123"}
+        )
         post = await self.deliver(text="[quiet]", scheduled=True)
         post.assert_not_awaited()
+
+    async def test_other_conversations_keep_their_existing_delivery(self):
+        for binding in [
+            self.binding(conversation="C123"),
+            self.binding(canonical=False),
+        ]:
+            post = await self.deliver(binding=binding, scheduled=True)
+            self.assertEqual(post.await_args.args[0], binding)
 
     async def test_browser_link_goes_where_the_model_wrote_it_only_in_its_dm(self):
         url = "https://browser.example/act/secret"
@@ -167,7 +257,9 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(post.await_count, 1 if posted else 0)
             if posted:
                 target, text = post.await_args.args[:2]
-                self.assertEqual(target, binding)
+                self.assertEqual(
+                    target["target"]["address"], {"conversation_id": "D123"}
+                )
                 self.assertIn(f"<{url}|Google>", text)
 
     async def test_a_channel_handoff_sends_the_link_to_the_askers_dm_only(self):

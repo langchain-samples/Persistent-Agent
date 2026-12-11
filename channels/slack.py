@@ -15,6 +15,7 @@ from emoji_data_python import emoji_data
 from managed_deepagents import channels
 
 from models import chat_model
+from slack_conversation import ContinuousDirectMessages
 
 # Standard emoji only. If you connect the Slack integration, you can prompt it here to
 # use your workspace's custom Slack emoji too.
@@ -59,3 +60,4 @@ channel = channels.slack(
     reactions=choose_reaction,
     status=False,
 )
+channel = ContinuousDirectMessages(channel)
