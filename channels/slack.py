@@ -12,9 +12,9 @@ import os
 from functools import lru_cache
 
 from emoji_data_python import emoji_data
-from langchain.chat_models import init_chat_model
 from managed_deepagents import channels
 
+from models import chat_model
 from slack_conversation import ContinuousDirectMessages
 
 # Standard emoji only. If you connect the Slack integration, you can prompt it here to
@@ -45,7 +45,7 @@ def reaction_model() -> str:
 
 @lru_cache(maxsize=1)
 def _model():
-    return init_chat_model(reaction_model(), max_tokens=50)
+    return chat_model(reaction_model(), max_tokens=50)
 
 
 async def choose_reaction(context: dict) -> str:
