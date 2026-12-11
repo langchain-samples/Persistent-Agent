@@ -82,7 +82,7 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    async def run_hook(self, value, *, scheduled=False, key=None):
+    async def run_hook(self, value, *, scheduled=False, key=None, kind=None):
         async def invoke(state):
             return await ensure_personal_schedules.abefore_agent(state, value)
 
@@ -93,7 +93,11 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
                     "thread_id": "alice-dm-thread",
                     "langgraph_auth_user": {"mda_scheduled_run": scheduled},
                 },
-                "metadata": {"mda_managed": scheduled, "mda_schedule_key": key},
+                "metadata": {
+                    "mda_managed": scheduled,
+                    "mda_schedule_key": key,
+                    **({"kind": kind} if kind else {}),
+                },
             },
         )
 
@@ -244,6 +248,41 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
             value.schedules.items["heartbeat"],
             self.heartbeat({"last_dm": "2026-12-11", "idle": False}),
         )
+
+    def older(self, id, metadata=None):
+        """A heartbeat from before keys."""
+        return {
+            "id": id,
+            "key": None,
+            "cron": "0 * * * *",
+            "timezone": "UTC",
+            "paused": False,
+            "metadata": {"kind": "heartbeat", **(metadata or {})},
+        }
+
+    async def test_a_heartbeat_from_before_keys_moves_hours_and_pauses_when_idle(self):
+        value = runtime(DM, schedules=Schedules([self.older("old")]))
+        self.assertIsNone(await self.run_hook(value, scheduled=True, kind="heartbeat"))
+        old = value.schedules.items["old"]
+        self.assertEqual(
+            (old["cron"], old["timezone"], old["metadata"]["last_dm"]),
+            (HEARTBEAT.cron, HEARTBEAT.timezone, "2026-12-11"),
+        )
+        idle = self.older("idle", {"last_dm": "2026-12-04", "idle": False})
+        value = runtime(DM, schedules=Schedules([idle]))
+        result = await self.run_hook(value, scheduled=True, kind="heartbeat")
+        self.assertEqual(result["jump_to"], "end")
+        self.assertTrue(value.schedules.items["idle"]["paused"])
+
+    async def test_copies_of_a_heartbeat_are_deleted_on_its_run(self):
+        keyed = self.heartbeat({"last_dm": "2026-12-11", "idle": False})
+        for kind, key, ends in [("heartbeat", None, True), (None, "heartbeat", False)]:
+            with self.subTest(key=key):
+                old = [self.older("old-1"), self.older("old-2")]
+                value = runtime(DM, schedules=Schedules([keyed, *old]))
+                result = await self.run_hook(value, scheduled=True, key=key, kind=kind)
+                self.assertEqual(set(value.schedules.items), {"heartbeat"})
+                self.assertEqual(result is not None, ends)
 
     async def test_other_scheduled_runs_never_pause(self):
         old = {
