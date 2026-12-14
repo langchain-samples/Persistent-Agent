@@ -127,23 +127,31 @@ There are three different kinds of access involved. Setting up one does not conf
 
 1. Open [LangSmith](https://smith.langchain.com) and select your organization and workspace
    using the selector at the top left.
-2. Open **Settings** and select **Workspace**.
-3. Check the workspace name, then click the copy icon next to it (**Copy workspace ID**).
-4. Put that value in `.env` as `LANGSMITH_WORKSPACE_ID`.
+2. Copy the workspace ID. Where it is depends on your organization:
+   - **Personal organization:** Settings has no **Organization / Workspace** switch, and the
+     copy icon beside your organization name copies the *organization* ID, which is the wrong
+     value. Copy the workspace ID from your browser's address bar instead: it's the ID right
+     after `/o/` in a workspace URL, such as `https://smith.langchain.com/o/<workspace-id>/settings`.
+   - **Organization with workspaces:** open **Settings** and click **Workspace** at the top of
+     the settings sidebar. Check the workspace name, then click the copy icon next to it
+     (**Copy workspace ID**).
+3. Put that value in `.env` as `LANGSMITH_WORKSPACE_ID`.
 
 <img src="docs/images/setup/workspace-id.jpg" alt="Workspace settings with the Workspace tab selected and a copy icon beside Demo Workspace" width="350">
 
-Use the **workspace ID**, not the organization ID. In the classic settings UI, the workspace
-ID is under **Settings → Workspace → General**. The key, tool kit, and deployment should all
-refer to this same workspace.
+The screenshot shows an organization with workspaces. Use the **workspace ID**, not the
+organization ID. In any organization, the ID after `/o/` in a workspace URL is the ID of the
+workspace you're in. The key, tool kit, and deployment should all refer to this same workspace.
 
 ### 2. Create a personal access token for the quickstart
 
-1. In **Settings**, select **Organization → API Keys**.
+1. In **Settings**, select **API Keys** under **Access and Security**. If the sidebar has an
+   **Organization / Workspace** switch, choose **Organization** first.
 2. Click **Create API key**.
 3. Enter a description, such as `persistent-agent`.
 4. Choose **Personal Access Token**.
-5. Set **Default Workspace** to the workspace from step 1 and choose an expiration.
+5. Set **Default Workspace** to the workspace from step 1 (it's preselected if you have only
+   one) and choose an expiration.
 6. Click **Create API Key** and copy the value shown once into `LANGSMITH_API_KEY` in `.env`.
 
 <img src="docs/images/setup/personal-access-token.jpg" alt="Create an API Key dialog with Personal Access Token selected, a default workspace, and expiration options" width="720">
