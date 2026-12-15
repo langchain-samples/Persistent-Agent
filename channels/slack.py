@@ -28,19 +28,27 @@ Message:
 # Slack's name for each standard emoji (Slack uses the emoji-data set): 🤔 -> thinking_face.
 SLACK_NAMES = {e.char.replace("\ufe0f", ""): e.short_name for e in emoji_data}
 
-# Haiku from the agent's provider; another provider's model reacts with itself.
+# Haiku when the agent runs on Anthropic, directly or through the gateway; any other
+# model reacts with itself, so reactions need no credentials the agent doesn't have.
 HAIKU = {
     "anthropic": "anthropic:claude-haiku-5-5",
-    "langsmith": "langsmith:anthropic/claude-haiku-5-5",
+    "langsmith:anthropic": "langsmith:anthropic/claude-haiku-5-5",
 }
 
 
+def _provider(model: str) -> str:
+    """anthropic for anthropic:claude-…, langsmith:anthropic for langsmith:anthropic/…"""
+    return (
+        model.split("/")[0] if model.startswith("langsmith:") else model.split(":")[0]
+    )
+
+
 def reaction_model() -> str:
-    """REACTION_MODEL if set, else a small model from AGENT_MODEL's provider."""
+    """REACTION_MODEL if set, else Haiku or the agent's own model."""
     agent = (
-        os.environ.get("AGENT_MODEL") or "anthropic:claude-opus-5-5"
+        os.environ.get("AGENT_MODEL") or "langsmith:moonshotai/kimi-k3"
     )  # as in agent.py
-    return os.environ.get("REACTION_MODEL") or HAIKU.get(agent.split(":")[0], agent)
+    return os.environ.get("REACTION_MODEL") or HAIKU.get(_provider(agent), agent)
 
 
 @lru_cache(maxsize=1)

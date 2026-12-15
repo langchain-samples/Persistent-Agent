@@ -106,8 +106,8 @@ with the conversation so far.
   tool runs.
 - **Accounts for unattended runs:** set `TOOLS_PROFILE` to a LangSmith profile with its own
   logins and a teammate's permissions, not an admin's.
-- **Model:** direct Anthropic Opus by default. Set `AGENT_MODEL` and its provider key in
-  `.env`; see [Model options](../README.md#model-options) for OpenAI or the LLM Gateway.
+- **Model:** Kimi K3 on the LLM Gateway by default, with no provider key. Set `AGENT_MODEL`
+  in `.env`; see [Model options](setup.md#model-options) for Claude or GPT.
 - **Dreaming time:** change the cron and timezone in `dreaming.py`.
 - **[Local development](https://docs.langchain.com/langsmith/python/managed-deep-agents-local-development):**
   `uv run mda dev` runs it with LangSmith Studio.
@@ -124,7 +124,7 @@ They run offline, with no keys.
 
 ## Troubleshooting
 
-- **It says it can't reach your apps:** check `TOOLS_MCP_URL` is your kit's MCP URL, then redeploy.
+- **It says it can't reach your apps:** ask it to connect the app and open its link. If `TOOLS_MCP_URL` is set, check it is your kit's MCP URL, then redeploy.
 - **`Cannot change target.agent_id on an existing channel`:** the Slack app is tied to the
   agent's `name` in `agent.py`. Deploy with the name the app was created with, or recreate the
   Slack app.

@@ -36,12 +36,18 @@ class ReactionModel(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             return slack.reaction_model()
 
-    def test_haiku_from_anthropic_by_default(self):
-        self.assertEqual(self.model(), slack.HAIKU["anthropic"])
+    def test_default_kimi_reacts_with_itself(self):
+        self.assertEqual(self.model(), "langsmith:moonshotai/kimi-k3")
 
-    def test_haiku_on_the_gateway(self):
+    def test_haiku_on_the_gateway_for_anthropic(self):
         agent = "langsmith:anthropic/claude-opus-5-5"
-        self.assertEqual(self.model(AGENT_MODEL=agent), slack.HAIKU["langsmith"])
+        self.assertEqual(
+            self.model(AGENT_MODEL=agent), slack.HAIKU["langsmith:anthropic"]
+        )
+
+    def test_other_gateway_models_react_with_themselves(self):
+        agent = "langsmith:moonshotai/kimi-k3"
+        self.assertEqual(self.model(AGENT_MODEL=agent), agent)
 
     def test_haiku_from_anthropic_directly(self):
         self.assertEqual(

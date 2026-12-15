@@ -27,14 +27,19 @@ KIT_ID = (re.search(r"/kits/([^/?]+)/mcp", TOOLS_MCP_URL) or [None, ""])[1]
 
 
 @tool
-async def connect_apps(runtime: ManagedDeepAgentRuntime) -> str:
-    """List the apps the person has connected, and a sign-in link for each one they haven't.
+async def connect_apps(
+    runtime: ManagedDeepAgentRuntime, apps: list[str] | None = None
+) -> str:
+    """List the apps the person has connected and the ones they can still connect.
 
-    Put the links in your reply as is; each one is for this person only. Works only in
-    their DM.
+    Pass apps (names from that list, such as ["Linear", "Gmail"]) to get a sign-in link
+    for each. Put the links in your reply as is; each one is for this person only. Works
+    only in their DM.
     """
     if not KIT_ID:
-        return "No tool kit is set up (TOOLS_MCP_URL)."
+        return (
+            "TOOLS_MCP_URL isn't a tool kit's MCP URL, so apps can't be connected here."
+        )
     if not private(runtime):
         return "Sign-in links only go out in the person's DM."
     if (caller := connecting_caller(runtime)) is None:
@@ -56,6 +61,17 @@ async def connect_apps(runtime: ManagedDeepAgentRuntime) -> str:
                 break
 
         missing = [s for s in servers if not s.get("connected")]
+        if not apps:
+            available = sorted(s["name"] for s in missing)
+            connected = sorted(s["name"] for s in servers if s.get("connected"))
+            return (
+                f"Connected: {', '.join(connected) or 'none'}.\n"
+                f"Can connect: {', '.join(available) or 'none'}."
+            )
+        known = {s["name"].casefold() for s in servers}
+        unknown = [a for a in apps if a.casefold() not in known]
+        wanted = {a.casefold() for a in apps}
+        missing = [s for s in missing if s["name"].casefold() in wanted]
         started = await asyncio.gather(
             *(client.post(f"{url}/{s['id']}") for s in missing)
         )
@@ -81,4 +97,10 @@ async def connect_apps(runtime: ManagedDeepAgentRuntime) -> str:
     ]
     if failed:
         lines.append(f"Couldn't get a link for: {', '.join(failed)}.")
+    if unknown:
+        available = sorted(s["name"] for s in servers if not s.get("connected"))
+        lines.append(
+            f"No app called {', '.join(unknown)}. "
+            f"Can connect: {', '.join(available) or 'none'}."
+        )
     return "\n".join(lines)
